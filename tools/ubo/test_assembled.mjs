@@ -79,7 +79,27 @@ function makeContext(hostname, fetchBody) {
         __errors: [],
     };
     ctx.window = ctx; ctx.self = ctx; ctx.top = ctx; ctx.parent = ctx;
-    return vm.createContext(ctx);
+    const context = vm.createContext(ctx);
+    // uBO 1.77 から safe-self が self.structuredClone を使う（edit-inbound-object の複製）。vm の中には structuredClone が無い。
+    // Node のものを渡すと、返るのが vm の外のオブジェクトになり、jsonpath の `instanceof Object` が false で何も変えない。
+    // ブラウザと同じく同じ世界のオブジェクトを返すよう、vm の中で複製する（テストに要る形だけ: 値・配列・ふつうのオブジェクト・Date）
+    vm.runInContext(`(() => {
+        const copy = (v, seen) => {
+            if (typeof v === 'function' || typeof v === 'symbol') { throw new TypeError('DataCloneError'); }
+            if (typeof v !== 'object' || v === null) { return v; }
+            if (seen.has(v)) { return seen.get(v); }
+            if (v instanceof Date) { return new Date(v.getTime()); }
+            const out = Array.isArray(v) ? [] : {};
+            seen.set(v, out);
+            for (const k of Object.keys(v)) { out[k] = copy(v[k], seen); }
+            return out;
+        };
+        Object.defineProperty(globalThis, 'structuredClone', {
+            value: function structuredClone(v) { return copy(v, new Map()); },
+            writable: true, configurable: true,
+        });
+    })();`, context);
+    return context;
 }
 
 function run(ctx, code, label) {
